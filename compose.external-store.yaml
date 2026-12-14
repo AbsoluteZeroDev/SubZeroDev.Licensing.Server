@@ -1,0 +1,9 @@
+# Leaves the bundled PostgreSQL out, for a licensor whose store already exists. Start with
+#   docker compose -f compose.yaml -f compose.external-store.yaml up -d
+# and set LICENSING_DATABASE_CONNECTION_STRING to that store's connection string. The host
+# initialises an empty store the first time it starts. Enrollment is the same with this file:
+#   docker compose -f compose.yaml -f compose.external-store.yaml run --rm enroll
+
+services:
+  db:
+    profiles: [bundled-store]

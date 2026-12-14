@@ -1,1 +1,367 @@
-# SubZeroDev.Licensing.Server
+# SubZeroDev Licensing authority — licensor guide
+
+This repository holds the deployment definition of one release of the SubZeroDev Licensing
+authority, and the documentation for running it yourself. Each release is a tag, `vN`. The
+definition at that tag names the exact images it was tested with, pinned by digest.
+
+Everything a release is made of is public: the images, this definition, the operator client and
+the client packages. Obtaining them needs no account and no sign-in. What a release will not do
+without a server license is serve: once, at first install, you enroll it with the purchase key
+you bought from SubZeroDev (see [Server license](#server-license)). After that it needs nothing
+from SubZeroDev.
+
+## What you must provide
+
+- **A Linux host** with Docker Engine and the Docker Compose v2 plugin (`docker compose`).
+- **A POSIX shell** (`sh`) with its standard utilities (`printf`, `tr`, `cut`).
+- **OpenSSL 3** (`openssl`), to generate the secrets.
+- **git**, to fetch the deployment definition.
+- **The .NET SDK 10**, to install and run the operator client.
+- **A purchase key** for the SubZeroDev Licensing server, which you enter once to enroll.
+- **Outbound HTTPS from the host** while you enroll, and only then.
+- **A DNS name** for the authority, which your client applications will reach it at.
+- **A TLS certificate and key for that name**, issued by a certificate authority your client
+  applications' machines trust: the full chain as `fullchain.pem` and the private key as
+  `privkey.pem`, both PEM.
+
+## First install
+
+Run these on the host, in this order, in one shell session. Replace the values in angle
+brackets with your own. First set the release you are installing:
+
+```sh
+export LICENSING_VERSION='<the release, such as 2.0.0>'
+```
+
+1. Fetch the deployment definition for the release, and work inside it from here on:
+
+   ```sh
+   git clone --depth 1 --branch "v$LICENSING_VERSION" https://github.com/AbsoluteZeroDev/SubZeroDev.Licensing.Server.git licensing-authority
+   cd licensing-authority
+   ```
+
+2. Generate the three secrets with the commands under
+   [Generating and installing the three secrets](#generating-and-installing-the-three-secrets).
+3. Supply them and your TLS certificate: the commands of step 2 write `.env` beside
+   `compose.yaml`; copy `fullchain.pem` and `privkey.pem` into a directory named `tls` beside it.
+4. Enroll the host with your purchase key. It asks for the key without echoing it, and exits
+   `0` once the server license is saved:
+
+   ```sh
+   docker compose run --rm enroll
+   ```
+
+   This is the only step that reaches SubZeroDev. Any other exit code is under
+   [Enrolling](#enrolling); none of them changes anything, so correct the cause and run it again.
+5. Start the definition:
+
+   ```sh
+   docker compose up --detach
+   ```
+
+6. Install the operator client from nuget.org:
+
+   ```sh
+   dotnet tool install --global SubZeroDev.Licensing.Operator --version "$LICENSING_VERSION"
+   export PATH="$PATH:$HOME/.dotnet/tools"
+   ```
+
+7. Check the host with the operator client's health command:
+
+   ```sh
+   export LICENSING_AUTHORITY_ADDRESS='https://<your DNS name>'
+   subzerodev-licensing health
+   ```
+
+   It prints `{"revision":...}` and exits `0` once the host serves. If `LICENSING_HTTPS_PORT` is
+   not `443`, add `:<that port>` to the address. If the host does not start, its log names the
+   reason; the server-license reasons are under [When the host refuses to start](#when-the-host-refuses-to-start).
+
+## Generating and installing the three secrets
+
+The host needs three secrets:
+
+- **the signing key**, which signs every activation evidence the authority issues;
+- **the operator credential**, which the operator client presents, and its SHA-256 digest,
+  which is all the host keeps;
+- **the store password** of the bundled PostgreSQL store, or the connection string of an
+  existing store.
+
+Run these in the definition's directory. They write the signing key, its verification key, the
+operator credential, and the configuration file `.env` that the definition reads:
+
+<!-- command: generate-secrets -->
+```sh
+umask 077
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out signing-key.pem
+openssl pkey -in signing-key.pem -pubout -out verification-key.pem
+operator_credential=$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')
+printf '%s\n' "$operator_credential" > operator-credential.txt
+{
+  printf 'LICENSING_SIGNING_KEY_PEM_B64=%s\n' "$(openssl base64 -A -in signing-key.pem)"
+  printf 'LICENSING_OPERATOR_CREDENTIAL_SHA256=%s\n' "$(printf '%s' "$operator_credential" | openssl dgst -sha256 -r | cut -c1-64)"
+  printf 'LICENSING_DB_PASSWORD=%s\n' "$(openssl rand -hex 24)"
+} > .env
+```
+
+What each file is for:
+
+| File | Holds | Keep it |
+|---|---|---|
+| `.env` | The three values the definition reads at every start | On the host, readable only by you. Anyone who can read it can sign evidence. |
+| `signing-key.pem` | The signing key | Off the host, in your backup. The host reads it from `.env`. |
+| `verification-key.pem` | The signing key's public half | Anywhere. Every client application is configured with it. |
+| `operator-credential.txt` | The operator credential | Off the host, where your operators can reach it. |
+
+Once `.env` is written, copy `signing-key.pem` and `operator-credential.txt` to your backup and
+to your operators, and `verification-key.pem` to where you build your applications. Then remove
+the two secret files from the host:
+
+```sh
+rm signing-key.pem operator-credential.txt
+```
+
+**Using an existing PostgreSQL store** instead of the bundled one: replace the
+`LICENSING_DB_PASSWORD` line of `.env` with
+`LICENSING_DATABASE_CONNECTION_STRING=<its connection string>`, and start the definition with
+`docker compose -f compose.yaml -f compose.external-store.yaml up --detach`. The host creates its
+schema in an empty store the first time it starts.
+
+`.env` also takes two optional values: `LICENSING_TLS_DIR`, the directory holding
+`fullchain.pem` and `privkey.pem` (default `./tls`), and `LICENSING_HTTPS_PORT`, the one port the
+definition publishes (default `443`).
+
+Installing them is the definition's own work. At every start a one-shot step writes the three
+secrets from `.env` as files readable only by the host's account, in a volume the host mounts
+read-only. There is no other way to give the host its secrets.
+
+## Server license
+
+The host serves only with a server license: evidence, signed by SubZeroDev, that a purchase key
+activated the server product for this host's signing key. Enrolling obtains it and saves it in
+the definition's `server-license` volume. At every start the host checks it against the
+SubZeroDev key built into the release, offline; the host never contacts SubZeroDev to start or
+to serve.
+
+The server license belongs to the signing key, not to the machine. A restore or a move to a new
+machine with the same signing key and the same saved evidence starts without enrolling again.
+A new signing key needs a new enrollment.
+
+### Enrolling
+
+`docker compose run --rm enroll` reads the purchase key from the terminal without echoing it,
+or from standard input when one is piped. The key is never stored. The release already holds
+the address and the public client credential it enrolls against. Every exit other than `0`
+leaves the saved server license as it was.
+
+| Exit code | Name | Means | Do |
+|---|---|---|---|
+| `0` | `Success` | The server license was obtained, checked and saved. | Start or restart the host. |
+| `2` | `Usage` | An argument was given, or the definition's enrollment values were changed. | Run `docker compose run --rm enroll` from the release's definition, unmodified. |
+| `3` | `PurchaseKeyUnavailable` | No purchase key was entered. | Run it at a terminal, or pipe the key on standard input. |
+| `4` | `SigningKeyUnavailable` | The signing key in `.env` could not be read or used. | Correct `LICENSING_SIGNING_KEY_PEM_B64` in `.env`. |
+| `5` | `Refused` | SubZeroDev refused the key; the reason is on standard error. | Check the purchase key. `ActivationLimitReached` means its allowance is used: contact SubZeroDev. `AuthenticationRefused`, `InvalidRequest` or `IncompatibleAuthority` means the release is too old: upgrade. |
+| `6` | `AuthorityUnavailable` | SubZeroDev's authority could not be reached or could not answer. | Check outbound HTTPS from the host, then try again later. |
+| `7` | `EvidenceRejected` | What came back is not a server license for this host; the reason is on standard error. | Nothing was saved. Check that nothing between the host and SubZeroDev answers in its place. |
+| `8` | `SaveFailed` | The server license could not be written to the volume. | Fix the volume and run it again; a re-run uses nothing more of the allowance. |
+
+### When the host refuses to start
+
+Without a valid server license the host exits before it opens the store, and its log names one
+of these reasons:
+
+| Reason | Means | Do |
+|---|---|---|
+| `ServerLicenseAbsent` | Nothing has been enrolled. | Enroll. |
+| `ServerLicenseUnreadable` | The saved server license cannot be read, or is too large. | Fix the `server-license` volume's permissions, or restore it from your backup. |
+| `ServerLicenseCorrupt` | The saved server license is damaged or altered. | Restore it from your backup, or enroll again. |
+| `ServerLicenseWrongIssuer` | It was not signed by SubZeroDev. | Enroll with your purchase key. |
+| `ServerLicenseWrongProduct` | It is a license for some other product, not the server. | Replace it: restore your own backup, or enroll. |
+| `ServerLicenseWrongIdentity` | It was issued for another signing key: the key changed since enrolling, or the server license was copied from another server. | Restore the signing key it was issued for, or enroll the new key. |
+
+## Licensing terms
+
+- **The release is free to obtain.** The images, this definition, the operator client and the
+  client packages are public, and anyone may download them.
+- **Serving needs a server license.** A host serves only after you enroll it with a purchase key
+  for the SubZeroDev Licensing server, bought from SubZeroDev. A copy you are given serves no
+  sooner than one you download.
+- **A purchase key enrolls a set number of signing keys.** Its allowance is stated when you
+  buy it. Enrolling the same signing key again uses nothing more of it.
+- **An enrolled host never needs SubZeroDev again.** It starts and serves offline, with no
+  renewal and no check-in. Upgrading to a later release needs no new enrollment.
+- **The server license covers your host, not your applications.** Your applications use the
+  client packages and are licensed by your authority, not by SubZeroDev.
+- **The purchase terms**, including price and the allowance, are those you accept when you buy
+  the purchase key.
+
+## Operator client commands
+
+The operator client is the .NET tool `subzerodev-licensing`. It reads the authority's address
+from `LICENSING_AUTHORITY_ADDRESS`, or from `--authority <https address>` on any command, and the
+operator credential from `LICENSING_OPERATOR_CREDENTIAL`. When that variable is unset and the
+tool runs at a terminal, it asks for the credential without echoing it. The credential is never
+an option.
+
+```sh
+export LICENSING_AUTHORITY_ADDRESS='https://<your DNS name>'
+export LICENSING_OPERATOR_CREDENTIAL="$(cat '<your copy of operator-credential.txt>')"
+```
+
+Each command prints one JSON object on standard output and exits `0`, or prints one line on
+standard error and exits with a code from the table below.
+
+| Command | Does | Prints |
+|---|---|---|
+| `subzerodev-licensing products create --product <product id> --name <display name>` | Creates a product. A product id is 1–64 characters of lowercase letters and digits, separated by single `.` or `-`. | `outcome` (`created`, `credentialReissued` or `alreadyInState`) and, unless `alreadyInState`, the product's `clientCredential` |
+| `subzerodev-licensing products rotate-credential --product <product id>` | Replaces the product's client credential. The old one stops working at once. | `clientCredential` |
+| `subzerodev-licensing licenses issue --product <product id> --allowance <count>` | Issues a license allowing that many active activations. | `licenseId`, `licenseKey`, `issuedAt` |
+| `subzerodev-licensing licenses disable --license <license id>` | Disables a license. It can no longer create an activation. | `outcome` (`applied` or `alreadyInState`) |
+| `subzerodev-licensing licenses count --license <license id>` | Reports a license's active activations. | `activeActivationCount` |
+| `subzerodev-licensing activations revoke --activation <activation id>` | Revokes one activation, freeing its seat. | `outcome` (`applied` or `alreadyInState`) |
+| `subzerodev-licensing health` | Checks the host is serving. Needs no credential. | `revision` |
+
+`products create` and `products rotate-credential` print a client credential exactly once. Keep
+it: the host stores only its digest. Run `products rotate-credential` if it is lost.
+
+| Exit code | Name | Means | Do |
+|---|---|---|---|
+| `0` | `Success` | The host did it. | Use the output. |
+| `2` | `Usage` | An unknown command, a missing or malformed argument, or no `https` authority address. | Correct the command. |
+| `3` | `CredentialUnavailable` | No credential in the environment and no terminal to ask on. | Set `LICENSING_OPERATOR_CREDENTIAL`, or run at a terminal. |
+| `4` | `AuthorityUnreachable` | No answer: the name did not resolve, the connection or TLS failed, a redirect, or nothing within 30 seconds. | Check the address, the proxy and the certificate. Before re-running `licenses issue`, accept that a second license may result. |
+| `5` | `AuthenticationRefused` | The host refused the credential. | Check the credential against the digest in `.env`. |
+| `6` | `HostTooOld` | The host predates this operator client. | Upgrade the host to the operator client's release. |
+| `7` | `Refused` | The host refused the input; the reason is on standard error. | Correct the input. |
+| `8` | `StorageFailure` | The host could not reach its store. | Try again later. |
+| `9` | `UnexpectedResponse` | Any other answer. | Read the host's log. |
+
+## Configuring a client application
+
+A client application uses the `SubZeroDev.Licensing.Client` package from nuget.org, and is
+configured with three values:
+
+- **the authority address**, `https://<your DNS name>`;
+- **the product's client credential**, as `products create` or `products rotate-credential`
+  printed it;
+- **the verification key**, the contents of `verification-key.pem`.
+
+```csharp
+var creation = LicensingClient.Create(new LicensingClientOptions(
+    new Uri("https://licensing.example.com"),
+    clientCredential,
+    verificationKeyPem));
+```
+
+`creation.Client` is the configured client when `creation.Succeeded`; otherwise
+`creation.Failure` names the value that was wrong. The verification key is built into each
+release of your application; the application verifies evidence offline with it.
+
+## Your responsibilities
+
+The host does not do these for you. They are yours:
+
+- **TLS certificates.** Obtaining the certificate for your DNS name, renewing it before it
+  expires, and replacing `fullchain.pem` and `privkey.pem` (then `docker compose restart proxy`).
+- **Host security.** The host machine, its Docker daemon, who can sign in to it, and the `.env`
+  file that holds the secret values. Anyone who can read `.env` holds your signing key and your
+  operator credential's digest.
+- **Backups of the store and the signing key.** The host neither takes nor checks backups. Back
+  up the store and the server license with the commands under
+  [Backup and restore](#backup-and-restore), and keep `signing-key.pem` in your backup. Without
+  them, a lost host loses every product, license and activation, the ability to sign, and its
+  server license.
+
+## The signing key
+
+- **There is no rotation.** The authority signs with one key for as long as you run it.
+- **A lost key means no new evidence can be issued.** Without it the authority cannot sign.
+- **A leaked key lets someone else sign evidence that verifies.** Your applications cannot tell
+  their evidence from yours.
+- **Recovery takes a new key, plus application releases configured with its verification key.**
+  Generate a new key, install it, and ship releases of every application configured with the new
+  verification key. Releases configured with the old one cannot verify evidence signed by the
+  new key.
+- **Evidence signed under a lost but unleaked key keeps verifying.** Applications already
+  configured with its verification key go on accepting the evidence they hold.
+
+## Backup and restore
+
+Back up three things together: the store, the signing key and the server license. Restored
+together, they start a host with no enrollment and no outbound access. Restored with a different
+signing key, the server license does not match it, and the host refuses to start until you
+enroll that key.
+
+These commands work on the bundled store; run them in the definition's directory. With an
+existing store of your own, back the store up with your own PostgreSQL tooling, and run only the
+lines that name `server-license`.
+
+Back up the store to `licensing-store.sql` and the server license to `server-license`:
+
+<!-- command: backup -->
+```sh
+umask 077
+docker compose exec -T db pg_dump --username licensing --dbname licensing > licensing-store.sql
+docker compose run --rm --no-deps -T --entrypoint cat authority-host /run/server-license/evidence > server-license
+```
+
+The backup holds every product, license and activation, and the digests of the client
+credentials, so the first command makes it readable only by you. It does not hold the signing
+key or `.env`; back those up separately.
+
+Restore `licensing-store.sql` and `server-license` into an empty store. The first command
+**deletes the current store and server license**. The restore is all or nothing; if any command
+fails, start again from the first:
+
+<!-- command: restore -->
+```sh
+docker compose down --volumes
+docker compose up --detach --wait db
+docker compose exec -T db psql --username licensing --dbname licensing --set ON_ERROR_STOP=1 --single-transaction --quiet < licensing-store.sql
+docker compose run --rm --no-deps -T --entrypoint cp enroll /dev/stdin /run/server-license/evidence < server-license
+docker compose up --detach
+```
+
+## Upgrading
+
+Upgrading takes five steps, run in the definition's directory, and no new enrollment: the
+saved server license goes on licensing the new release. First set the release you are
+upgrading to:
+
+```sh
+export LICENSING_VERSION='<the new release>'
+```
+
+1. **Back up the store** with the backup command above. This step is required. The host cannot
+   see whether you took a backup, so nothing stops an upgrade without one, and without one there
+   is no way back.
+2. Fetch the definition for the new release:
+
+   ```sh
+   git fetch --depth 1 origin tag "v$LICENSING_VERSION"
+   git checkout "v$LICENSING_VERSION"
+   ```
+
+3. Pull its images:
+
+   ```sh
+   docker compose pull
+   ```
+
+4. Restart:
+
+   ```sh
+   docker compose up --detach
+   ```
+
+   The new host brings the store forward to its release as it starts, all or nothing.
+5. Update the operator client from nuget.org:
+
+   ```sh
+   dotnet tool update --global SubZeroDev.Licensing.Operator --version "$LICENSING_VERSION"
+   ```
+
+**There is no downgrade.** If the new host fails to start, the store is unchanged: check out the
+previous release's tag and run `docker compose up --detach` again. After a successful upgrade the
+previous release refuses the upgraded store, so going back means restoring the backup from step 1
+with the previous release's definition: check out its tag, then run the restore commands.

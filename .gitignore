@@ -1,0 +1,6 @@
+# Secret values and files the guide's commands write here. None belongs in version control.
+.env
+tls/
+*.pem
+operator-credential.txt
+licensing-store.sql

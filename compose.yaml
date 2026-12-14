@@ -1,0 +1,167 @@
+# The deployment definition of one release (design/20-contract.md § Release artifacts).
+#
+# The release workflow (.github/workflows/release.yml) renders this file into the public
+# definition repository, AbsoluteZeroDev/SubZeroDev.Licensing.Server, at tag vN, replacing the
+# two image expressions below with the digests it built and tested (I42). The acceptance suite starts this same file, with the images it built
+# supplied through the same two variables (design/30-slices.md S18.9).
+#
+# Inputs, all from the licensor's configuration file (.env beside this file):
+#   LICENSING_SIGNING_KEY_PEM_B64          base64 of the P-256 signing key PEM
+#   LICENSING_OPERATOR_CREDENTIAL_SHA256   lowercase hex SHA-256 of the operator credential
+#   LICENSING_DB_PASSWORD                  the bundled PostgreSQL's password, or instead
+#   LICENSING_DATABASE_CONNECTION_STRING   an existing PostgreSQL store, with
+#                                          compose.external-store.yaml leaving the bundled one out
+#   LICENSING_TLS_DIR                      directory holding fullchain.pem and privkey.pem
+#                                          (default ./tls)
+#   LICENSING_HTTPS_PORT                   the one published port (default 443)
+#
+# Enrollment, once, before the first start (design/20-contract.md § Enrollment command):
+#   docker compose run --rm enroll
+# reads the purchase key from the terminal (or a pipe), activates this server's signing identity
+# with SubZeroDev's authority, and saves the evidence into the `server-license` volume. The key is
+# never an argument, an environment value or part of this file. The service's two inputs are
+# public values the release fills in; LICENSING_ENROLLMENT_AUTHORITY and
+# LICENSING_ENROLLMENT_CLIENT_CREDENTIAL override them.
+#
+# The host reads its secrets only as files at fixed paths and refuses to start if any is readable
+# by another account. `secrets-init` writes them from the configuration into the
+# `licensing-secrets` volume, owned by uid 10001 with mode 0400, before the host starts.
+
+name: licensing-authority
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: licensing
+      # Only read when the volume is first initialised. Left empty when an external store is
+      # used, where this service does not run; secrets-init names the missing input otherwise.
+      POSTGRES_PASSWORD: "${LICENSING_DB_PASSWORD:-}"
+      POSTGRES_DB: licensing
+    volumes:
+      - licensing-db:/var/lib/postgresql/data
+    healthcheck:
+      # Over TCP, not the socket: while a new volume is first initialised the image runs a
+      # temporary server on the socket only, then restarts it. Healthy means the final server,
+      # which the documented restore (README.md § Backup and restore) waits for.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U licensing -d licensing"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks:
+      - store
+
+  # One-shot: writes the three host secret files on every start, then exits.
+  secrets-init:
+    image: busybox:1.37
+    restart: "no"
+    network_mode: none
+    environment:
+      SIGNING_KEY_PEM_B64: "${LICENSING_SIGNING_KEY_PEM_B64:?Set LICENSING_SIGNING_KEY_PEM_B64}"
+      OPERATOR_CREDENTIAL_SHA256: "${LICENSING_OPERATOR_CREDENTIAL_SHA256:?Set LICENSING_OPERATOR_CREDENTIAL_SHA256}"
+      DATABASE_CONNECTION_STRING: "${LICENSING_DATABASE_CONNECTION_STRING:-}"
+      DB_PASSWORD: "${LICENSING_DB_PASSWORD:-}"
+    volumes:
+      - licensing-secrets:/run/secrets
+    command:
+      - sh
+      - -euc
+      - |
+        if [ -n "$$DATABASE_CONNECTION_STRING" ]; then
+          connection="$$DATABASE_CONNECTION_STRING"
+        elif [ -n "$$DB_PASSWORD" ]; then
+          connection="Host=db;Port=5432;Username=licensing;Password=$$DB_PASSWORD;Database=licensing"
+        else
+          echo 'Set LICENSING_DB_PASSWORD, or LICENSING_DATABASE_CONNECTION_STRING for an external store' >&2
+          exit 1
+        fi
+        umask 077
+        cd /run/secrets
+        chmod 0700 .
+        rm -f signing-key.pem operator-credential-sha256 database-connection-string
+        printf '%s' "$$SIGNING_KEY_PEM_B64" | base64 -d > signing-key.pem
+        printf '%s' "$$OPERATOR_CREDENTIAL_SHA256" > operator-credential-sha256
+        printf '%s' "$$connection" > database-connection-string
+        chown 10001:10001 . signing-key.pem operator-credential-sha256 database-connection-string
+        chmod 0400 signing-key.pem operator-credential-sha256 database-connection-string
+        chmod 0500 .
+
+  # Named authority-host because the proxy's configuration resolves that name.
+  authority-host:
+    # Anchored, so the release renders the one expression and enroll runs the same image.
+    image: &host-image ghcr.io/absolutezerodev/subzerodev-licensing-authority@sha256:c75e9028e797ba5577eb1e0c04315be04e4a6657c9988109b8793fcbce91432a
+    restart: unless-stopped
+    volumes:
+      - type: volume
+        source: licensing-secrets
+        target: /run/secrets
+        read_only: true
+      # The enrolled evidence; the host only ever reads it (I43).
+      - type: volume
+        source: server-license
+        target: /run/server-license
+        read_only: true
+    networks:
+      - edge
+      - store
+    depends_on:
+      secrets-init:
+        condition: service_completed_successfully
+      db:
+        condition: service_healthy
+        # compose.external-store.yaml leaves the bundled store out.
+        required: false
+
+  # One-shot, and never part of `up`: `docker compose run --rm enroll`. The only service that
+  # writes the server-license volume and the only one that contacts SubZeroDev's authority.
+  enroll:
+    image: *host-image
+    profiles: [enroll]
+    restart: "no"
+    command: ["enroll"]
+    environment:
+      LICENSING_ENROLLMENT_AUTHORITY: "${LICENSING_ENROLLMENT_AUTHORITY:-https://licensing.subzerodev.com/}"
+      LICENSING_ENROLLMENT_CLIENT_CREDENTIAL: "${LICENSING_ENROLLMENT_CLIENT_CREDENTIAL:-Uc9xPpgVTEfFRDpwp6aKPwtgwgbK2x73Rd4ExtO5FB4}"
+    volumes:
+      - type: volume
+        source: licensing-secrets
+        target: /run/secrets
+        read_only: true
+      - type: volume
+        source: server-license
+        target: /run/server-license
+    networks:
+      - enrollment
+    depends_on:
+      secrets-init:
+        condition: service_completed_successfully
+
+  proxy:
+    image: ghcr.io/absolutezerodev/subzerodev-licensing-proxy@sha256:8f35ef920ed0f9e8bce22017fdc3b89a26b66a4489dcd1789155b1295bd2b170
+    restart: unless-stopped
+    # The only published port. The host publishes none and is reached only through this proxy.
+    ports:
+      - "${LICENSING_HTTPS_PORT:-443}:443"
+    volumes:
+      - type: bind
+        source: ${LICENSING_TLS_DIR:-./tls}
+        target: /etc/nginx/certs
+        read_only: true
+    networks:
+      - edge
+    depends_on:
+      - authority-host
+
+volumes:
+  licensing-db:
+  licensing-secrets:
+  server-license:
+
+networks:
+  # The proxy and the host.
+  edge:
+  # The host and the bundled store. Not internal, so an external store stays reachable.
+  store:
+  # Enrollment's way out to SubZeroDev's authority, while it runs.
+  enrollment:
