@@ -229,6 +229,7 @@ standard error and exits with a code from the table below.
 | `subzerodev-licensing licenses issue --product <product id> --allowance <count>` | Issues a license allowing that many active activations. | `licenseId`, `licenseKey`, `issuedAt` |
 | `subzerodev-licensing licenses disable --license <license id>` | Disables a license. It can no longer create an activation. | `outcome` (`applied` or `alreadyInState`) |
 | `subzerodev-licensing licenses count --license <license id>` | Reports a license's active activations. | `activeActivationCount` |
+| `subzerodev-licensing licenses show --license <license id>` | Shows a license and every activation it has, active or revoked. It never shows the license key, a credential or a machine fingerprint. | `licenseId`, `productId`, `allowance`, `status`, `issuedAt` and `activations`, each with `activationId`, `status`, `createdAt` and `revokedAt` (`null` while active), oldest first |
 | `subzerodev-licensing activations revoke --activation <activation id>` | Revokes one activation, freeing its seat. | `outcome` (`applied` or `alreadyInState`) |
 | `subzerodev-licensing health` | Checks the host is serving. Needs no credential. | `revision` |
 
@@ -246,6 +247,29 @@ it: the host stores only its digest. Run `products rotate-credential` if it is l
 | `7` | `Refused` | The host refused the input; the reason is on standard error. | Correct the input. |
 | `8` | `StorageFailure` | The host could not reach its store. | Try again later. |
 | `9` | `UnexpectedResponse` | Any other answer. | Read the host's log. |
+
+### A customer lost a machine
+
+A lost or wiped machine keeps its seat until you revoke it. To free the seat:
+
+1. Find the customer's license id. It was printed when you issued the license.
+2. Run `subzerodev-licensing licenses show --license <license id>`. Every activation of the
+   license is listed oldest first, with the time it was made. When `status` is `active` for as
+   many activations as the `allowance`, the license is full.
+3. Choose the activation to free. The listing never names a machine, so find it by
+   elimination: the activation ids of the customer's working machines are the ones the
+   application reports, and the one left over is the lost machine's. Where the application does
+   not show its id, go by when each was made. Revoking the wrong one frees a seat on a machine
+   that is still in use; evidence already issued keeps working, and that machine activates
+   again when it next needs to.
+4. Run `subzerodev-licensing activations revoke --activation <activation id>`. The output is
+   `applied`.
+5. Ask the customer to activate on the new machine. Run `licenses show` again to see the
+   revoked activation and the new one.
+
+`licenses show` needs a host of the release that added it. A host of release `2.0.2` or earlier
+makes it exit `6` (`HostTooOld`); every other command still works there. Upgrade the host, as
+described under [Upgrading](#upgrading).
 
 ## Configuring a client application
 
