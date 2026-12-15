@@ -30,7 +30,7 @@ Run these on the host, in this order, in one shell session. Replace the values i
 brackets with your own. First set the release you are installing:
 
 ```sh
-export LICENSING_VERSION='<the release, such as 2.0.0>'
+export LICENSING_VERSION='<the release, such as 2.0.1>'
 ```
 
 1. Fetch the deployment definition for the release, and work inside it from here on:
@@ -75,7 +75,7 @@ export LICENSING_VERSION='<the release, such as 2.0.0>'
 
    It prints `{"revision":...}` and exits `0` once the host serves. If `LICENSING_HTTPS_PORT` is
    not `443`, add `:<that port>` to the address. If the host does not start, its log names the
-   reason; the server-license reasons are under [When the host refuses to start](#when-the-host-refuses-to-start).
+   reason: see [When the host refuses to start](#when-the-host-refuses-to-start).
 
 ## Generating and installing the three secrets
 
@@ -168,7 +168,14 @@ leaves the saved server license as it was.
 ### When the host refuses to start
 
 Without a valid server license the host exits before it opens the store, and its log names one
-of these reasons:
+of the reasons below. Read it from the container, because `docker compose logs` can show nothing
+for it:
+
+```sh
+docker logs "$(docker compose ps -aq authority-host)"
+```
+
+The host restarts until the cause is fixed, so the reason repeats.
 
 | Reason | Means | Do |
 |---|---|---|
@@ -186,14 +193,18 @@ of these reasons:
 - **Serving needs a server license.** A host serves only after you enroll it with a purchase key
   for the SubZeroDev Licensing server, bought from SubZeroDev. A copy you are given serves no
   sooner than one you download.
-- **A purchase key enrolls a set number of signing keys.** Its allowance is stated when you
-  buy it. Enrolling the same signing key again uses nothing more of it.
+- **A purchase key enrolls a set number of signing keys.** A purchase key enrolls two: one for
+  production and one for staging or test. Enrolling the same signing key again uses nothing
+  more of it.
 - **An enrolled host never needs SubZeroDev again.** It starts and serves offline, with no
   renewal and no check-in. Upgrading to a later release needs no new enrollment.
 - **The server license covers your host, not your applications.** Your applications use the
   client packages and are licensed by your authority, not by SubZeroDev.
 - **The purchase terms**, including price and the allowance, are those you accept when you buy
-  the purchase key.
+  the purchase key. They are published in [terms/server-purchase-terms.md](terms/server-purchase-terms.md).
+- **The client packages' license** is in [terms/sdk-license-terms.md](terms/sdk-license-terms.md)
+  and is packed into every package. It lets you ship the packages in your applications at no
+  per-copy charge, with a licensed SubZeroDev authority.
 
 ## Operator client commands
 
@@ -256,6 +267,31 @@ var creation = LicensingClient.Create(new LicensingClientOptions(
 `creation.Client` is the configured client when `creation.Succeeded`; otherwise
 `creation.Failure` names the value that was wrong. The verification key is built into each
 release of your application; the application verifies evidence offline with it.
+
+The application activates a machine once, keeps the evidence it receives, and verifies that
+evidence offline from then on:
+
+```csharp
+var client = creation.Client!;
+ProductId.TryCreate("com.example.app", out var product);
+
+// Identify the machine. On Windows, the SubZeroDev.Licensing.MachineIdentity.Windows package
+// does this: new WindowsMachineIdentityProvider().GetCandidates().Candidates
+MachineFingerprint.TryCreate("example-scheme", 1, machineValue, out var fingerprint);
+MachineFingerprintCandidates.TryCreate([fingerprint!], out var machine);
+
+// Once per machine, online: exchange the license key for evidence and keep it.
+var activation = await client.ActivateAsync(product!, licenseKey, machine!);
+if (activation.Succeeded) File.WriteAllText(evidencePath, activation.Evidence);
+
+// On every start, offline. When IsLicensed is false, Failure says why.
+var evidence = File.Exists(evidencePath) ? File.ReadAllText(evidencePath) : null;
+var verification = client.Verify(evidence, product!, machine!);
+```
+
+`LicensingClient` is in the `SubZeroDev.Licensing.Client` namespace and the other types are in
+`SubZeroDev.Licensing`. `ActivateAsync` returns `activation.Failure` when it refuses, such
+as `ActivationLimitReached`.
 
 ## Your responsibilities
 

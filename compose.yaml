@@ -90,7 +90,7 @@ services:
   # Named authority-host because the proxy's configuration resolves that name.
   authority-host:
     # Anchored, so the release renders the one expression and enroll runs the same image.
-    image: &host-image ghcr.io/absolutezerodev/subzerodev-licensing-authority@sha256:c75e9028e797ba5577eb1e0c04315be04e4a6657c9988109b8793fcbce91432a
+    image: &host-image ghcr.io/absolutezerodev/subzerodev-licensing-authority@sha256:2ed0dcd635783561dfe381d452f5badffe2c7540dad00311fe4dc2090a0de183
     restart: unless-stopped
     volumes:
       - type: volume
@@ -138,7 +138,7 @@ services:
         condition: service_completed_successfully
 
   proxy:
-    image: ghcr.io/absolutezerodev/subzerodev-licensing-proxy@sha256:8f35ef920ed0f9e8bce22017fdc3b89a26b66a4489dcd1789155b1295bd2b170
+    image: ghcr.io/absolutezerodev/subzerodev-licensing-proxy@sha256:da3c785ef66aa896b150708c94fe12ef61fb04b5cc2e025dad568239aecbb22d
     restart: unless-stopped
     # The only published port. The host publishes none and is reached only through this proxy.
     ports:
