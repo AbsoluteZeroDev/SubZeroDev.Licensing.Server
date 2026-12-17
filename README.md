@@ -209,10 +209,16 @@ The host restarts until the cause is fixed, so the reason repeats.
 ## Operator client commands
 
 The operator client is the .NET tool `subzerodev-licensing`. It reads the authority's address
-from `LICENSING_AUTHORITY_ADDRESS`, or from `--authority <https address>` on any command, and the
-operator credential from `LICENSING_OPERATOR_CREDENTIAL`. When that variable is unset and the
-tool runs at a terminal, it asks for the credential without echoing it. The credential is never
-an option.
+from `--authority <https address>` on any command, else from `LICENSING_AUTHORITY_ADDRESS`, else
+from the address `setup` saved. At a terminal with none of the three, the first command asks for
+the address, shows a suggested one and saves the answer; nothing is contacted until you accept
+an address. The credential comes from `LICENSING_OPERATOR_CREDENTIAL`.
+When that variable is unset and the tool runs at a terminal, it asks for the credential without
+echoing it. The credential is never an option. With the variable set, the tool uses it only for
+an address you named with `--authority` or `LICENSING_AUTHORITY_ADDRESS`, never for a saved one.
+Once sign-in is set up (see [Signing in with your OpenID server](#signing-in-with-your-openid-server)),
+`subzerodev-licensing login` signs you in once in a browser, and later commands use that sign-in
+instead of the credential.
 
 ```sh
 export LICENSING_AUTHORITY_ADDRESS='https://<your DNS name>'
@@ -224,29 +230,71 @@ standard error and exits with a code from the table below.
 
 | Command | Does | Prints |
 |---|---|---|
-| `subzerodev-licensing products create --product <product id> --name <display name>` | Creates a product. A product id is 1–64 characters of lowercase letters and digits, separated by single `.` or `-`. | `outcome` (`created`, `credentialReissued` or `alreadyInState`) and, unless `alreadyInState`, the product's `clientCredential` |
+| `subzerodev-licensing setup` | Asks for the authority address, showing a suggestion, and saves it. With `--authority <https address>` it saves that without asking. Contacts nothing. | `authority` |
+| `subzerodev-licensing login` | Opens your browser at the authority, where you sign in at your OpenID server. The tool waits on `127.0.0.1` for the answer, saves the sign-in for that authority address and never prints it. Fails with `Refused` (`sign_in_not_configured`) if sign-in is not set up. | `displayName`, `expiresAt` |
+| `subzerodev-licensing logout` | Ends the saved sign-in at the authority and deletes it from this computer, even when the authority cannot be reached. | `signedOut`, `serverEnded` |
+| `subzerodev-licensing products list` | Lists every product with its own default allowance and the one in force. | `serverDefaultAllowance` and `products`, each with `productId`, `displayName`, `defaultAllowance` (`null` when it has none) and `effectiveDefaultAllowance` |
+| `subzerodev-licensing products create --name <display name>` | Adds a product. The server makes its id; you never type one. A name already in use is refused (`product_name_taken`). | `productId`, `displayName` and the product's `clientCredential` |
+| `subzerodev-licensing products create --product <product id> --name <display name>` | Creates a product with an id you choose (the form of earlier releases). A product id is 1–64 characters of lowercase letters and digits, separated by single `.` or `-`. | `outcome` (`created`, `credentialReissued` or `alreadyInState`) and, unless `alreadyInState`, the product's `clientCredential` |
+| `subzerodev-licensing products set-default [--product <product id>] --allowance <count>` | Sets the product's default allowance. Use `--clear` in place of `--allowance <count>` to fall back to the server's. At a terminal without `--product` it lists the products to choose from. | the product, as in `products list` |
+| `subzerodev-licensing settings set-default --allowance <count>` | Sets the server's default allowance, which a product without its own uses. | `defaultAllowance` |
 | `subzerodev-licensing products rotate-credential --product <product id>` | Replaces the product's client credential. The old one stops working at once. | `clientCredential` |
-| `subzerodev-licensing licenses issue --product <product id> --allowance <count>` | Issues a license allowing that many active activations. | `licenseId`, `licenseKey`, `issuedAt` |
+| `subzerodev-licensing licenses issue [--product <product id>] [--allowance <count>] [--customer <email>] [--notify]` | Issues a license. The allowance is `--allowance`, else the product's default, else the server's. Without `--product`, at a terminal, it lists the products and can add one by name; a product added on the way prints its credential first, even if issuing then fails. Without a terminal, a missing product exits `2`. With both options and no customer it is the command of earlier releases. `--customer` records the customer's email address on the license; `--notify` also emails the key to it (see [Customers, new keys and email](#customers-new-keys-and-email)). | `licenseId`, `licenseKey`, `issuedAt`; with a product id or default allowance also `productId` and `allowance`; with `--customer` also `customerEmail`; with `--notify` also `delivery` |
 | `subzerodev-licensing licenses disable --license <license id>` | Disables a license. It can no longer create an activation. | `outcome` (`applied` or `alreadyInState`) |
 | `subzerodev-licensing licenses count --license <license id>` | Reports a license's active activations. | `activeActivationCount` |
 | `subzerodev-licensing licenses show --license <license id>` | Shows a license and every activation it has, active or revoked. It never shows the license key, a credential or a machine fingerprint. | `licenseId`, `productId`, `allowance`, `status`, `issuedAt` and `activations`, each with `activationId`, `status`, `createdAt` and `revokedAt` (`null` while active), oldest first |
+| `subzerodev-licensing licenses resend --license <license id> [--customer <email>] [--end-old-key]` | Makes a new key for a license, emails it to the customer and prints it. The license, its allowance and its machines are unchanged. The old key keeps working for 24 hours unless you give `--end-old-key`, which ends it at once. `--customer` records or replaces the address first; without one the license must already have an address. Asks to confirm at a terminal. | `licenseId`, `licenseKey`, `replacedAt`, `oldKeysValidUntil`, `customerEmail`, `delivery`, `earlierEmailMayArrive` |
+| `subzerodev-licensing licenses find --customer <email>` | Lists the licenses recorded for a customer's address. | `licenses`, each with `licenseId`, `productId`, `allowance`, `status` and `issuedAt` |
+| `subzerodev-licensing licenses set-customer --license <license id> --customer <email>` | Records or changes a license's customer address. Use `--clear` in place of `--customer <email>` to remove it. | `licenseId`, `customerEmail` (`null` once removed) |
 | `subzerodev-licensing activations revoke --activation <activation id>` | Revokes one activation, freeing its seat. | `outcome` (`applied` or `alreadyInState`) |
 | `subzerodev-licensing health` | Checks the host is serving. Needs no credential. | `revision` |
 
-`products create` and `products rotate-credential` print a client credential exactly once. Keep
+`products create` (both forms) and `products rotate-credential` print a client credential exactly once. Keep
 it: the host stores only its digest. Run `products rotate-credential` if it is lost.
 
 | Exit code | Name | Means | Do |
 |---|---|---|---|
 | `0` | `Success` | The host did it. | Use the output. |
-| `2` | `Usage` | An unknown command, a missing or malformed argument, or no `https` authority address. | Correct the command. |
-| `3` | `CredentialUnavailable` | No credential in the environment and no terminal to ask on. | Set `LICENSING_OPERATOR_CREDENTIAL`, or run at a terminal. |
+| `2` | `Usage` | An unknown command, a missing or malformed argument, no `https` authority address, a missing product with no terminal to choose one, or the credential variable set with only a saved address. | Correct the command. |
+| `3` | `CredentialUnavailable` | No credential in the environment, no valid saved sign-in and no terminal to ask on, or a `login` the browser never completed within five minutes. | Set `LICENSING_OPERATOR_CREDENTIAL`, run `login`, or run at a terminal. |
 | `4` | `AuthorityUnreachable` | No answer: the name did not resolve, the connection or TLS failed, a redirect, or nothing within 30 seconds. | Check the address, the proxy and the certificate. Before re-running `licenses issue`, accept that a second license may result. |
-| `5` | `AuthenticationRefused` | The host refused the credential. | Check the credential against the digest in `.env`. |
+| `5` | `AuthenticationRefused` | The host refused the credential or the saved sign-in. | Check the credential against the digest in `.env`, or run `login` again. |
 | `6` | `HostTooOld` | The host predates this operator client. | Upgrade the host to the operator client's release. |
 | `7` | `Refused` | The host refused the input; the reason is on standard error. | Correct the input. |
 | `8` | `StorageFailure` | The host could not reach its store. | Try again later. |
 | `9` | `UnexpectedResponse` | Any other answer. | Read the host's log. |
+| `10` | `DeliveryFailed` | The key was made and is printed, but the mail service refused the email, did not answer, or could not be asked (`delivery` is `failed`, `unknown` or `notPossible`). | Give the customer the key yourself, or check the mail settings. |
+
+### Customers, new keys and email
+
+A license can carry its customer's email address, and the authority can email a key to it. Both
+are optional: without mail set up, every command above works as before.
+
+- **Set up mail on the settings page** (`<your authority address>/settings`, the **Email**
+  section, with the operator credential). Choose **Resend**, which needs only its API key as the
+  password and fills in its own host, port and user, or any other SMTP server, which needs a host and a port. Mail goes only over TLS:
+  implicit TLS on port 465, or STARTTLS, which is required, on any other port. Add the address the mail is sent from, and a
+  support address that is shown to customers. **Send test email** sends one to an address you give.
+- **The mail password is stored encrypted**, with a key derived from the signing key file, and
+  is bound to the host, port and user it was saved with. Change any of the three and the authority
+  refuses the save (`secret_required`) until you enter the password again. The password is never
+  shown again, and an SMTP server whose certificate does not match its host receives no password.
+- **`licenses issue --customer <email> --notify`** issues a license and emails its key. **`licenses
+  resend`** makes a new key for a lost or leaked one and emails it. The operator always receives
+  the key in the output, whether or not the email arrives.
+- **`delivery`** says what the mail service did: `sent` (it accepted the email), `failed` (it
+  refused it), `unknown` (it did not say, so the email may still arrive), `notPossible` (mail is
+  not set up, or the license has no address) or `notRequested`. The tool exits `10` for the last
+  three failures after printing the key.
+- **The old key works for 24 hours** after a replacement, so a customer is not locked out while
+  the email is on its way. `--end-old-key` ends it at once; it always succeeds, even with no mail
+  set up. Without `--end-old-key`, a replacement that cannot be emailed is refused and changes
+  nothing. A second replacement within one minute is refused (`key_recently_replaced`).
+- **A license has one limit.** Activations made with the old key and the new one count together.
+- **No log and no stored value holds a license key, a customer's email address or the mail
+  password.** The authority stores a hash of each key, so a key cannot be read back; keep your
+  copy of the output.
+- **Losing the signing key file loses the mail password too.** Enter it again on the page.
 
 ### A customer lost a machine
 
@@ -270,6 +318,63 @@ A lost or wiped machine keeps its seat until you revoke it. To free the seat:
 `licenses show` needs a host of the release that added it. A host of release `2.0.2` or earlier
 makes it exit `6` (`HostTooOld`); every other command still works there. Upgrade the host, as
 described under [Upgrading](#upgrading).
+
+## Signing in with your OpenID server
+
+Sign-in is optional. Without it, the operator credential works as before, and applications
+activate whether or not it is set up and whether or not your OpenID server is up. Nothing in this
+section is needed to run the authority.
+
+To set it up, open `<your authority address>/settings` in a browser. The page asks for the
+operator credential, which stays in that browser tab and is never stored. Any OpenID Connect
+server that supports the authorization-code flow with PKCE will do.
+
+1. Register a client at your OpenID server, with `<your authority address>/sign-in/callback` as its
+   return address.
+2. On the page, enter the server's issuer address, the client id, the authority's own public
+   address and, if the client has one, its client secret. Add the people who may sign in by the
+   permanent identifier (`sub`) your server gives them, not by email address.
+3. Save. The authority reads the server's discovery document first. An unreachable server, or one
+   that offers only `private_key_jwt` for clients, refuses the save and leaves the old settings in
+   use.
+4. Choose **Test sign-in** and sign in in the browser it opens. The page then shows the identifier
+   your server returned and whether that person is on the list. A test creates no session. Sign-in
+   stays off until a test has completed with the saved settings.
+
+Things to know:
+
+- **Only the operator credential changes these settings.** A sign-in cannot. The same holds for the
+  products' mail settings: a signed-in person gets `operator_credential_required`.
+- **Editing only the people does not contact your OpenID server.** The secret, its method and the
+  completed test stay.
+- **A secret belongs to one destination.** Changing the issuer, the client id, the public address or
+  the token endpoint your server names stops the stored secret being sent anywhere. Enter it again
+  and run a new test.
+- **The client secret is stored encrypted**, with a key derived from the signing key file. It is
+  never shown again, and no answer or log holds it.
+- **The reverse proxy logs no query string of a `/sign-in/` request**, because it can hold a
+  one-time code. The definition's proxy already does this; keep it if you run your own.
+- **Losing the signing key file also loses the stored client secret,** and later the mail password.
+  Enter them again after installing a new key.
+
+### Signing in and out from the tool
+
+Once a test has completed, `subzerodev-licensing login` signs a person on the list in. Any command
+run at a terminal with no credential in the environment and no valid saved sign-in does the same
+first.
+
+- **`login` opens the browser** at your authority, which asks whether to sign in the licensing tool on
+  this computer before it goes to your OpenID server. The answer returns to
+  `http://127.0.0.1:<port>/callback` on this computer and nowhere else, with a one-time code that
+  works once, for 60 seconds, and only for the tool that began the sign-in.
+- **A person not on the list gets a page saying so** and no session. Add them on the settings page.
+- **A sign-in lasts 10 hours, or 2 hours without use,** whichever comes first. It ends at once on
+  `logout`, and when the person is removed from the list, or the issuer or client id changes.
+- **The saved sign-in is for one address.** On Windows it is encrypted for the current user; elsewhere
+  only that user can read the file. It is never printed and never sent to another address, and a
+  credential in the environment is never used together with it.
+- **With your OpenID server down,** existing sign-ins, the operator credential and activation keep
+  working; only a new `login` waits.
 
 ## Configuring a client application
 
@@ -336,6 +441,8 @@ The host does not do these for you. They are yours:
 
 - **There is no rotation.** The authority signs with one key for as long as you run it.
 - **A lost key means no new evidence can be issued.** Without it the authority cannot sign.
+- **A lost key also loses the stored secrets.** The OpenID client secret (and, later, the mail
+  password) are encrypted with a key derived from it, and must be entered again.
 - **A leaked key lets someone else sign evidence that verifies.** Your applications cannot tell
   their evidence from yours.
 - **Recovery takes a new key, plus application releases configured with its verification key.**
@@ -384,7 +491,7 @@ docker compose up --detach
 
 ## Upgrading
 
-Upgrading takes five steps, run in the definition's directory, and no new enrollment: the
+Upgrading takes six steps, run in the definition's directory, and no new enrollment: the
 saved server license goes on licensing the new release. First set the release you are
 upgrading to:
 
@@ -392,30 +499,36 @@ upgrading to:
 export LICENSING_VERSION='<the new release>'
 ```
 
-1. **Back up the store** with the backup command above. This step is required. The host cannot
-   see whether you took a backup, so nothing stops an upgrade without one, and without one there
-   is no way back.
-2. Fetch the definition for the new release:
+1. Fetch the definition for the new release:
 
    ```sh
    git fetch --depth 1 origin tag "v$LICENSING_VERSION"
    git checkout "v$LICENSING_VERSION"
    ```
 
-3. Pull its images:
+2. Pull its images, while the old release is still serving:
 
    ```sh
    docker compose pull
    ```
 
-4. Restart:
+3. **Stop the proxy and the host**, so nothing changes the store while you back it up:
+
+   ```sh
+   docker compose stop proxy authority-host
+   ```
+
+4. **Back up the store** with the backup command above. This step is required. The host cannot
+   see whether you took a backup, so nothing stops an upgrade without one, and without one there
+   is no way back.
+5. Start the new release:
 
    ```sh
    docker compose up --detach
    ```
 
    The new host brings the store forward to its release as it starts, all or nothing.
-5. Update the operator client from nuget.org:
+6. Update the operator client from nuget.org:
 
    ```sh
    dotnet tool update --global SubZeroDev.Licensing.Operator --version "$LICENSING_VERSION"
@@ -423,5 +536,5 @@ export LICENSING_VERSION='<the new release>'
 
 **There is no downgrade.** If the new host fails to start, the store is unchanged: check out the
 previous release's tag and run `docker compose up --detach` again. After a successful upgrade the
-previous release refuses the upgraded store, so going back means restoring the backup from step 1
+previous release refuses the upgraded store, so going back means restoring the backup from step 4
 with the previous release's definition: check out its tag, then run the restore commands.
