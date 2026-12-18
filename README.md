@@ -376,6 +376,36 @@ first.
 - **With your OpenID server down,** existing sign-ins, the operator credential and activation keep
   working; only a new `login` waits.
 
+### Signing in at the web console
+
+Open `<your authority address>/console` in a browser and choose **Sign in**. You go to your OpenID
+server and come back to the console, signed in by a cookie only that address sees. The console shows
+the products with their default allowances, sets a product's or the server's default, finds licenses
+by a customer's email address or by id, and shows a license with its activations. It also does what
+the tool does to a license: **issue** one (for a product, with an allowance and a customer address if
+you like, and with the key emailed if you ask), **replace the key** (with or without ending the old
+keys at once), **set, change or clear the customer's address**, **disable** a license and **revoke** an
+activation. It does not create a product or rotate a credential: those stay with the tool.
+
+- **A person not on the list gets a page saying so** and no cookie. Add them on the settings page.
+- **With sign-in unset the console says so** and offers nothing. The operator credential never signs in
+  there and the console never asks for it; settings still need the credential at `/settings`.
+- **A sign-in lasts 10 hours, or 2 hours without use,** as with the tool, and ends at once on **Sign out**
+  and when the person is removed or the issuer or client id changes.
+- **A key is shown once, on the page, beside what happened to its email,** and nowhere else: it is in
+  no address, no browser storage and no log, and it is gone when you reload, leave, sign out, or do
+  the next thing. If the email failed or its outcome is unknown, the page says so in words; give the
+  customer the key yourself, or replace it. Replacing a key with the old ones still working may leave
+  an earlier email carrying an old key in the customer's inbox, and the page says when that can happen.
+- **Disabling a license and revoking an activation each ask first,** naming what they act on, and say
+  what happened, including that it was already so. A button sends its request once and does nothing
+  more until the answer comes.
+- **The cookie reaches the version 4 operator routes only,** with the headers the console's own page
+  sends. It is refused on the client routes, on versions 1 to 3, on the settings routes and on
+  `/settings`.
+- **Serve the console over HTTPS only,** as you do the rest: the cookie is `Secure`, so a browser at
+  an `http://` address never keeps it.
+
 ## Configuring a client application
 
 A client application uses the `SubZeroDev.Licensing.Client` package from nuget.org, and is
