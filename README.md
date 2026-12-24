@@ -385,7 +385,30 @@ by a customer's email address or by id, and shows a license with its activations
 the tool does to a license: **issue** one (for a product, with an allowance and a customer address if
 you like, and with the key emailed if you ask), **replace the key** (with or without ending the old
 keys at once), **set, change or clear the customer's address**, **disable** a license and **revoke** an
-activation. It does not create a product or rotate a credential: those stay with the tool.
+activation. Under **Products** it also **adds a product** and **rotates** a product's client
+credential. Rotating asks first, because the old credential stops working at once. A new credential is
+shown once, as a key is, and is gone when you leave the view.
+
+The console has three tabs: **Licenses** (issue and find), **Products** (products and both kinds of
+default) and **Settings**. **Licenses** lists every license, newest first, 50 at a time, with the
+customer, product, machines used of the allowance, status and issue date. Narrow it by product, by
+status, and with the box at the top by part of a customer's address (Ctrl+K puts the cursor there). A
+license without an address is listed too. Selecting a row opens it, and a license id can still be
+entered by hand. A license opens in its own view with a button back. Buttons show a
+symbol; rest the pointer on one to read what it does. The buttons at the top right change the text size
+(three steps) and switch between light and dark. Until you choose, the theme follows your system. The
+browser keeps those two choices and nothing else, and the settings page follows them.
+
+#### The web console's header
+
+Both settings are optional environment values of the `authority-host` service:
+
+| Value | What it is | Unset |
+| --- | --- | --- |
+| `LICENSING_CONSOLE_TITLE` | The page's title, 1 to 60 characters | *Licensing* |
+| `LICENSING_CONSOLE_LINKS` | Up to 6 `label=https-address` pairs separated by `;`, shown as a row of related sites | No row |
+
+The host refuses to start, with `ConsoleSettingsInvalid`, on a value outside these forms.
 
 - **A person not on the list gets a page saying so** and no cookie. Add them on the settings page.
 - **With sign-in unset the console says so** and offers nothing. The operator credential never signs in
@@ -400,7 +423,7 @@ activation. It does not create a product or rotate a credential: those stay with
 - **Disabling a license and revoking an activation each ask first,** naming what they act on, and say
   what happened, including that it was already so. A button sends its request once and does nothing
   more until the answer comes.
-- **The cookie reaches the version 4 operator routes only,** with the headers the console's own page
+- **The cookie reaches the version 4 and 5 operator routes only,** with the headers the console's own page
   sends. It is refused on the client routes, on versions 1 to 3, on the settings routes and on
   `/settings`.
 - **Serve the console over HTTPS only,** as you do the rest: the cookie is `Secure`, so a browser at

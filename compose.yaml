@@ -90,8 +90,13 @@ services:
   # Named authority-host because the proxy's configuration resolves that name.
   authority-host:
     # Anchored, so the release renders the one expression and enroll runs the same image.
-    image: &host-image ghcr.io/absolutezerodev/subzerodev-licensing-authority@sha256:e8bb42df8daafeaec57d5467df991f8932bda78711468e7ac6826b6f96f06217
+    image: &host-image ghcr.io/absolutezerodev/subzerodev-licensing-authority@sha256:5369e75541b670c97e06a16ff71fe3531267d3732278de318c8a6fc566f3cf99
     restart: unless-stopped
+    environment:
+      # The console's title and row of related sites (README.md, The web console's header). Empty
+      # means the title Licensing and no site row; the release sets neither.
+      LICENSING_CONSOLE_TITLE: "${LICENSING_CONSOLE_TITLE:-}"
+      LICENSING_CONSOLE_LINKS: "${LICENSING_CONSOLE_LINKS:-}"
     volumes:
       - type: volume
         source: licensing-secrets
@@ -138,7 +143,7 @@ services:
         condition: service_completed_successfully
 
   proxy:
-    image: ghcr.io/absolutezerodev/subzerodev-licensing-proxy@sha256:150f2a981f3764acfbd854b2795477a8244392e35e49770d18231b2b40a3c69d
+    image: ghcr.io/absolutezerodev/subzerodev-licensing-proxy@sha256:cf121532ec6d84b3fa844fe13fc398b02fa5bfa88bff84ae02e395da3d72c4fd
     restart: unless-stopped
     # The only published port. The host publishes none and is reached only through this proxy.
     ports:
